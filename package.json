@@ -1,0 +1,25 @@
+{
+  "name": "media-stream-sniffer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Edge Manifest V3 扩展：观察 HLS/DASH 地址，并用 ffmpeg.wasm 合成 HLS。仅用于流媒体技术学习。",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.cli.json --noEmit",
+    "cli": "tsx cli/parse-m3u8.ts",
+    "check:parse": "tsx cli/parse-m3u8.ts --check"
+  },
+  "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "m3u8-parser": "^7.2.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.27",
+    "@types/node": "^24.10.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}

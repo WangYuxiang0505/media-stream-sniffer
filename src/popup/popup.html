@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>流媒体学习助手</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <p class="disclaimer">本工具仅用于流媒体技术学习，版权内容禁止下载分发。</p>
+    <div class="toolbar">
+      <button id="record" type="button">MediaRecorder 录制</button>
+      <button id="cancel" type="button" hidden>取消</button>
+      <button id="clear" type="button">清空列表</button>
+    </div>
+    <section id="status" class="status" aria-live="polite"></section>
+    <ul id="list" class="list"></ul>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
