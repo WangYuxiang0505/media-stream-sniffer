@@ -114,7 +114,7 @@ export function cleanTitle(title: string): string {
   return name;
 }
 
-/** 另存为和直接下载都用这个名字，避免对话框里出现 blob 地址或整段链接。 */
+/** 用页面 document.title 生成文件名，去掉站点后缀和 Windows 不允许的字符。 */
 export function mediaFilename(title: string, extension: string): string {
   const ext = extension.startsWith('.') ? extension : `.${extension}`;
   return `${safeFilename(cleanTitle(title) || title)}${ext}`;
@@ -122,12 +122,18 @@ export function mediaFilename(title: string, extension: string): string {
 
 /** 下载文件名去掉 Windows 不允许的字符，并限制长度，避免 chrome.downloads 直接拒绝。 */
 export function safeFilename(title: string): string {
-  const cleaned = title
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+  const cleaned = [...title.normalize('NFC')]
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      if (code < 32 || code === 127) return false;
+      return !'<>:"/\\|?*'.includes(char);
+    })
+    .join('')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 60);
-  return cleaned || 'stream';
+    .replace(/[. ]+$/g, '')
+    .trim();
+  const limited = [...cleaned].slice(0, 80).join('').replace(/[. ]+$/g, '');
+  return limited || 'stream';
 }
 
 export function fileStamp(date = new Date()): string {

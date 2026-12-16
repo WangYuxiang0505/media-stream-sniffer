@@ -37,12 +37,16 @@ export async function runDirectMux(
     for (let index = 0; index < tracks.length; index += 1) {
       throwIfAborted(signal);
       const track = tracks[index];
-      tell({
-        phase: 'downloading',
-        message: `正在下载${roleName(track.role)} ${index + 1}/${tracks.length}`,
-        progress: { done: index, total: tracks.length },
+      const bytes = await downloadTrack(track, headers, signal, (loaded, total) => {
+        const fraction = total > 0 ? Math.min(1, loaded / total) : undefined;
+        const ratio = fraction === undefined ? undefined : (index + fraction) / tracks.length;
+        const size = total > 0 ? `${formatBytes(loaded)} / ${formatBytes(total)}` : formatBytes(loaded);
+        tell({
+          phase: 'downloading',
+          message: `正在下载${roleName(track.role)} ${size}`,
+          progress: ratio === undefined ? undefined : { done: Math.round(ratio * 1000), total: 1000, ratio },
+        });
       });
-      const bytes = await downloadTrack(track, headers, signal);
       const name = `part${index}.${extensionFor(track)}`;
       await ffmpeg.writeFile(name, copyBytes(bytes));
       files.push({ name, role: track.role, mimeType: track.mimeType });
@@ -125,19 +129,37 @@ function outputName(files: Array<{ mimeType?: string; name: string }>): string {
   return 'out.mp4';
 }
 
-/** 主 CDN 403 时换播放器给出的备用地址，签名参数保持原样。 */
-async function downloadTrack(track: DirectTrack, headers: CapturedHeaders, signal: AbortSignal): Promise<Uint8Array> {
+/** 这些状态表示当前镜像不接受这次请求，不是文件本身坏了。 */
+const MIRROR_REJECT = new Set([401, 403, 410, 412, 416, 475, 567, 568]);
+
+/**
+ * 主地址返回 567 时，先改成 Range 拉整段，再换播放器给出的备用 CDN。
+ * 不重新签名。B 站部分 upos 节点拒绝不带 Range 的整段 GET。
+ */
+async function downloadTrack(
+  track: DirectTrack,
+  headers: CapturedHeaders,
+  signal: AbortSignal,
+  onBytes: (loaded: number, total: number) => void,
+): Promise<Uint8Array> {
   const urls = trackUrls(track);
   let last: unknown;
-  for (let index = 0; index < urls.length; index += 1) {
-    try {
-      return await downloadFile(urls[index], headers, signal);
-    } catch (error) {
-      last = error;
-      const status = error instanceof MediaError ? error.status : undefined;
-      const retryable = status === 401 || status === 403 || status === 410;
-      if (!retryable || index === urls.length - 1) throw error;
+  let tried = 0;
+  for (const url of urls) {
+    for (const range of [undefined, 'bytes=0-'] as const) {
+      tried += 1;
+      try {
+        return await downloadFile(url, headers, signal, range, onBytes);
+      } catch (error) {
+        last = error;
+        const status = error instanceof MediaError ? error.status : undefined;
+        if (!status || !MIRROR_REJECT.has(status)) throw error;
+      }
     }
+  }
+  if (tried > 1 && last instanceof MediaError) {
+    const hint = track.backups && track.backups.length > 0 ? '备用地址也没有成功。' : '整段请求和 Range 请求都被拒绝。';
+    throw new MediaError(last.code, `${last.message} ${hint}`, last.status);
   }
   throw last;
 }
@@ -147,12 +169,76 @@ function trackUrls(track: DirectTrack): string[] {
   return urls.filter((url, index) => url.startsWith('http') && urls.indexOf(url) === index);
 }
 
-async function downloadFile(url: string, headers: CapturedHeaders, signal: AbortSignal): Promise<Uint8Array> {
-  const response = await fetchWithTimeout(url, { headers: fetchableHeaders(headers) }, signal);
+async function downloadFile(
+  url: string,
+  headers: CapturedHeaders,
+  signal: AbortSignal,
+  range: string | undefined,
+  onBytes: (loaded: number, total: number) => void,
+): Promise<Uint8Array> {
+  const response = await fetchWithTimeout(url, { headers: fetchableHeaders(headers, range) }, signal);
   if (!response.ok) throw httpFailure(response.status, url);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength === 0) throw new MediaError('NETWORK', `媒体文件是空的：${url}`);
+  const total = bodyLength(response);
+  const bytes = await readBody(response, signal, (loaded) => onBytes(loaded, total));
+  if (bytes.byteLength === 0) throw new MediaError('NETWORK', `媒体文件是空的：${fileNameOf(url)}`);
+  // 节点只给了一段就断开时，按镜像拒绝处理，让外层改走 Range 或备用地址。
+  if (total > 0 && bytes.byteLength < total) {
+    throw new MediaError('HTTP', `下载中断，${fileNameOf(url)} 不完整`, 567);
+  }
   return bytes;
+}
+
+function bodyLength(response: Response): number {
+  const range = response.headers.get('content-range');
+  const fromRange = range?.match(/\/(\d+)\s*$/);
+  if (fromRange) return Number(fromRange[1]);
+  const length = Number(response.headers.get('content-length'));
+  return Number.isFinite(length) && length > 0 ? length : 0;
+}
+
+async function readBody(
+  response: Response,
+  signal: AbortSignal,
+  onLoaded: (loaded: number) => void,
+): Promise<Uint8Array> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    onLoaded(bytes.byteLength);
+    return bytes;
+  }
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    throwIfAborted(signal);
+    const step = await reader.read();
+    if (step.done) break;
+    chunks.push(step.value);
+    loaded += step.value.byteLength;
+    onLoaded(loaded);
+  }
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function fileNameOf(url: string): string {
+  try {
+    return new URL(url).pathname.split('/').filter(Boolean).pop() || url;
+  } catch {
+    return url;
+  }
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, parent: AbortSignal): Promise<Response> {

@@ -88,9 +88,27 @@ button.primary {
   color: #6a3b12;
 }
 
-.bar {
-  height: 6px;
+.progress {
   margin-top: 8px;
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: #6e675e;
+}
+
+.progress-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: #0f6e56;
+}
+
+.bar {
+  height: 8px;
   background: #efeae2;
   border-radius: 99px;
   overflow: hidden;
@@ -99,7 +117,22 @@ button.primary {
 .bar span {
   display: block;
   height: 100%;
+  width: 0;
   background: #0f6e56;
+  border-radius: inherit;
+  transform: none;
+  transition: width 180ms linear;
+}
+
+.bar.indeterminate span {
+  width: 32%;
+  transition: none;
+  animation: progress-slide 1.05s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  from { transform: translateX(-130%); }
+  to { transform: translateX(340%); }
 }
 
 .list {

@@ -1,5 +1,5 @@
 import { isActivePhase } from '../lib/model';
-import type { JobState } from '../lib/model';
+import type { CapturedStream, JobState } from '../lib/model';
 import { emptyHeaders } from '../lib/model';
 import { toUserMessage } from '../lib/errors';
 import { DASH_TIP, EME_TIP } from '../lib/texts';
@@ -17,6 +17,22 @@ void clearDownloadRule().catch((error) => {
 });
 void refreshBadge().catch((error) => {
   console.error('[stream-sniffer] 刷新工具栏数字失败', error);
+});
+
+/**
+ * Windows 上直接把中文名传给 downloads.download，文件名会被按系统代码页写坏。
+ * 这里先记下文档标题，等浏览器询问最终文件名时再交回去。
+ */
+const pendingDownloadNames = new Map<string, string>();
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  let filename = pendingDownloadNames.get(item.url) ?? pendingDownloadNames.get(item.finalUrl);
+  // blob 地址在询问文件名时可能和传入的不一致。同一时刻只有一个保存任务时，仍用记下的标题。
+  if (!filename && item.byExtensionId === chrome.runtime.id && pendingDownloadNames.size === 1) {
+    filename = [...pendingDownloadNames.values()][0];
+  }
+  if (!filename) return;
+  pendingDownloadNames.clear();
+  suggest({ filename, conflictAction: 'uniquify' });
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (!changeInfo.url) return;
@@ -89,10 +105,17 @@ function saveDownload(url: string, filename: string, saveAs: boolean): Promise<C
       resolve({ ok: false, error: '当前浏览器没有开放下载接口' });
       return;
     }
-    chrome.downloads.download({ url, filename, saveAs, conflictAction: 'uniquify' }, (id) => {
+    const extension = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')) : '';
+    pendingDownloadNames.set(url, filename);
+    // 先给一个纯英文占位名。真正的文档标题在 onDeterminingFilename 里写入，避免中文被写乱。
+    chrome.downloads.download({ url, filename: `stream${extension}`, saveAs, conflictAction: 'uniquify' }, (id) => {
       const message = chrome.runtime.lastError?.message;
-      if (message || typeof id !== 'number') resolve({ ok: false, error: message || '浏览器没有开始下载' });
-      else resolve({ ok: true });
+      if (message || typeof id !== 'number') {
+        pendingDownloadNames.delete(url);
+        resolve({ ok: false, error: message || '浏览器没有开始下载' });
+      } else {
+        resolve({ ok: true });
+      }
     });
   });
 }
@@ -209,6 +232,7 @@ async function startMux(streamId: string): Promise<CommandResult> {
   }
 
   const jobId = newJobId();
+  const titled = await withDocumentTitle(stream);
   await setJob({
     id: jobId,
     streamId: stream.id,
@@ -222,7 +246,7 @@ async function startMux(streamId: string): Promise<CommandResult> {
     const ack = (await chrome.runtime.sendMessage({
       type: 'OFFSCREEN_PARSE_AND_MUX',
       jobId,
-      stream,
+      stream: titled,
     })) as CommandResult | undefined;
     if (ack && ack.ok === false) throw new Error(ack.error || '合成任务没有启动');
     return { ok: true };
@@ -371,6 +395,19 @@ async function hasOffscreen(): Promise<boolean> {
     contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
   });
   return contexts.length > 0;
+}
+
+/** 保存时用标签页当前的 document.title，而不是捕获地址那一刻可能还没更新的标题。 */
+async function withDocumentTitle(stream: CapturedStream): Promise<CapturedStream> {
+  if (stream.tabId < 0) return stream;
+  try {
+    const tab = await chrome.tabs.get(stream.tabId);
+    const title = tab.title?.trim();
+    if (!title) return stream;
+    return { ...stream, pageTitle: title };
+  } catch {
+    return stream;
+  }
 }
 
 function errorJob(id: string, streamId: string | undefined, message: string): JobState {

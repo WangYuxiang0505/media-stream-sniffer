@@ -171,6 +171,7 @@ async function downloadPlan(
         tell('downloading', `正在下载${label}分片 ${finished}/${plan.segments.length}`, {
           done: finished,
           total: plan.segments.length,
+          ratio: finished / plan.segments.length,
         });
       }
       return { url: piece.url, bytes };

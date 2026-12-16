@@ -42,6 +42,10 @@ export function httpFailure(status: number, url: string): MediaError {
   if (status === 429) {
     return new MediaError('HTTP', `HTTP 429：请求过于频繁，${target} 被限流。`, status);
   }
+  // 567/568/475 是 B 站 CDN 自己的拒绝码，不是文件地址写错。换线路或去掉 Origin 后再试。
+  if (status === 567 || status === 568 || status === 475) {
+    return new MediaError('HTTP', `HTTP ${status}：B 站 CDN 节点拒绝了 ${target}。`, status);
+  }
   return new MediaError('HTTP', `HTTP ${status}：无法获取 ${target}。`, status);
 }
 
@@ -67,5 +71,11 @@ function isNamedError(error: unknown, name: string): boolean {
 }
 
 function shorten(url: string): string {
-  return url.length > 180 ? `${url.slice(0, 180)}…` : url;
+  try {
+    const parsed = new URL(url);
+    const name = parsed.pathname.split('/').filter(Boolean).pop();
+    return name || parsed.hostname;
+  } catch {
+    return url.length > 80 ? `${url.slice(0, 80)}…` : url;
+  }
 }

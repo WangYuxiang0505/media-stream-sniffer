@@ -14,14 +14,13 @@ export async function setDownloadRule(domains: string[], headers: CapturedHeader
   if (!chrome.declarativeNetRequest?.updateSessionRules) {
     return '当前浏览器不能设置下载请求头，Referer 可能带不上。';
   }
-  const requestHeaders = playbackHeaders(headers);
+  const requestDomains = expandDomains(domains);
+  if (requestDomains.length === 0) return '没有媒体域名，跳过 Referer/Origin。';
+  const requestHeaders = playbackHeaders(headers, requestDomains);
   if (requestHeaders.length === 0) {
     await clearDownloadRule();
     return undefined;
   }
-
-  const requestDomains = expandDomains(domains);
-  if (requestDomains.length === 0) return '没有媒体域名，跳过 Referer/Origin。';
 
   const action: chrome.declarativeNetRequest.RuleAction = {
     type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
@@ -42,13 +41,15 @@ export async function setDownloadRule(domains: string[], headers: CapturedHeader
     return undefined;
   } catch (error) {
     // User-Agent 在个别版本里不能改。去掉后再试，至少把 Referer 加上。
-    const withoutAgent = requestHeaders.filter((item) => item.header.toLowerCase() !== 'user-agent');
-    if (withoutAgent.length === requestHeaders.length) {
+    const safer = requestHeaders.filter(
+      (item) => item.header.toLowerCase() !== 'user-agent' && item.operation !== chrome.declarativeNetRequest.HeaderOperation.REMOVE,
+    );
+    if (safer.length === 0 || safer.length === requestHeaders.length) {
       return `未能附加 Referer/Origin：${toUserMessage(error)}`;
     }
     try {
-      await writeRule({ ...action, requestHeaders: withoutAgent }, condition);
-      return 'Referer/Origin 已加上。当前浏览器不允许改 User-Agent。';
+      await writeRule({ ...action, requestHeaders: safer }, condition);
+      return 'Referer 已加上。当前浏览器不允许改 User-Agent 或删除 Origin。';
     } catch (second) {
       return `未能附加 Referer/Origin：${toUserMessage(second)}`;
     }
@@ -60,13 +61,25 @@ export async function clearDownloadRule(): Promise<void> {
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [DOWNLOAD_RULE_ID] });
 }
 
-function playbackHeaders(headers: CapturedHeaders): chrome.declarativeNetRequest.ModifyHeaderInfo[] {
+function playbackHeaders(
+  headers: CapturedHeaders,
+  domains: string[],
+): chrome.declarativeNetRequest.ModifyHeaderInfo[] {
   const set = chrome.declarativeNetRequest.HeaderOperation.SET;
   const items: chrome.declarativeNetRequest.ModifyHeaderInfo[] = [];
   if (headers.referer) items.push({ header: 'Referer', operation: set, value: headers.referer });
-  if (headers.origin) items.push({ header: 'Origin', operation: set, value: headers.origin });
+  // upos 看到扩展加上的 Origin 会回 567。播放器拉 m4s 时不带这个头，这里删掉，只留 Referer。
+  if (domains.some(isBilibiliCdn)) {
+    items.push({ header: 'Origin', operation: chrome.declarativeNetRequest.HeaderOperation.REMOVE });
+  } else if (headers.origin) {
+    items.push({ header: 'Origin', operation: set, value: headers.origin });
+  }
   if (headers.userAgent) items.push({ header: 'User-Agent', operation: set, value: headers.userAgent });
   return items;
+}
+
+function isBilibiliCdn(domain: string): boolean {
+  return domain === 'bilivideo.com' || domain.endsWith('.bilivideo.com') || domain === 'bilivideo.cn' || domain.endsWith('.bilivideo.cn');
 }
 
 /** 跳转后的镜像站也要带上同样的 Referer，否则主地址 302 过去仍会 403。 */

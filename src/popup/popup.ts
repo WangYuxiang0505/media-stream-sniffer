@@ -15,6 +15,7 @@ let streams: CapturedStream[] = [];
 let job: JobState = emptyJob();
 let localError = '';
 let activeTabId = -1;
+let renderedList = '';
 
 const PHASE_LABEL: Record<JobPhase, string> = {
   idle: '空闲',
@@ -118,48 +119,120 @@ function render(): void {
 
 function renderStatus(): void {
   if (!status) return;
-  status.replaceChildren();
-  const headline = localError || job.error || job.message || '还没有任务';
-  status.classList.toggle('error', job.phase === 'error' || Boolean(localError));
+  const failed = job.phase === 'error' || Boolean(localError);
+  status.classList.toggle('error', failed);
+  const text = localError || job.error || job.message || PHASE_LABEL[job.phase];
 
-  const summary = document.createElement('p');
-  summary.textContent = headline.includes('\n') ? PHASE_LABEL[job.phase] : `${PHASE_LABEL[job.phase]}：${headline}`;
-  status.append(summary);
+  let summary = status.querySelector<HTMLParagraphElement>(':scope > p');
+  if (!summary) {
+    summary = document.createElement('p');
+    status.prepend(summary);
+  }
+  summary.textContent = text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text;
 
-  if (headline.includes('\n')) {
-    const detail = document.createElement('pre');
-    detail.textContent = headline;
-    status.append(detail);
+  let detail = status.querySelector<HTMLPreElement>(':scope > pre');
+  if (text.includes('\n')) {
+    if (!detail) {
+      detail = document.createElement('pre');
+      summary.after(detail);
+    }
+    detail.textContent = text;
+  } else {
+    detail?.remove();
   }
 
-  if (job.progress && job.progress.total > 0 && job.phase !== 'error') {
+  paintProgress(failed);
+  paintWarnings();
+}
+
+/** 进度条节点保持不动，只改宽度。每次拆掉重建时，过渡会失效，看起来像在跳。 */
+function paintProgress(failed: boolean): void {
+  if (!status) return;
+  const show = !failed && isActivePhase(job.phase);
+  let progress = status.querySelector<HTMLDivElement>(':scope > .progress');
+  if (!show) {
+    progress?.remove();
+    return;
+  }
+  if (!progress) {
+    progress = document.createElement('div');
+    progress.className = 'progress';
+    const meta = document.createElement('div');
+    meta.className = 'progress-meta';
+    const label = document.createElement('span');
+    label.className = 'progress-label';
+    const value = document.createElement('span');
+    value.className = 'progress-value';
+    meta.append(label, value);
     const bar = document.createElement('div');
     bar.className = 'bar';
-    const fill = document.createElement('span');
-    const ratio = Math.max(0, Math.min(1, job.progress.done / job.progress.total));
-    fill.style.width = `${Math.round(ratio * 100)}%`;
-    bar.append(fill);
-    status.append(bar);
+    bar.append(document.createElement('span'));
+    progress.append(meta, bar);
+    status.append(progress);
   }
+  const label = progress.querySelector('.progress-label');
+  const value = progress.querySelector('.progress-value');
+  const bar = progress.querySelector('.bar');
+  const fill = progress.querySelector<HTMLElement>('.bar span');
+  if (label) label.textContent = PHASE_LABEL[job.phase];
+  const ratio = progressRatio();
+  if (ratio === undefined) {
+    bar?.classList.add('indeterminate');
+    if (fill) fill.style.width = '';
+    if (value) value.textContent = '';
+    return;
+  }
+  bar?.classList.remove('indeterminate');
+  const percent = Math.round(ratio * 100);
+  if (fill) fill.style.width = `${percent}%`;
+  if (value) value.textContent = `${percent}%`;
+}
 
-  if (job.warnings.length > 0) {
-    const warnings = document.createElement('ul');
+function progressRatio(): number | undefined {
+  if (!job.progress || job.progress.total <= 0) return undefined;
+  const ratio = typeof job.progress.ratio === 'number' ? job.progress.ratio : job.progress.done / job.progress.total;
+  if (!Number.isFinite(ratio)) return undefined;
+  return Math.max(0, Math.min(1, ratio));
+}
+
+function paintWarnings(): void {
+  if (!status) return;
+  let warnings = status.querySelector<HTMLUListElement>(':scope > .warnings');
+  if (job.warnings.length === 0) {
+    warnings?.remove();
+    return;
+  }
+  const text = job.warnings.join('\n');
+  if (!warnings) {
+    warnings = document.createElement('ul');
     warnings.className = 'warnings';
-    for (const warning of job.warnings) {
-      const item = document.createElement('li');
-      item.textContent = warning;
-      warnings.append(item);
-    }
     status.append(warnings);
+  }
+  if (warnings.dataset.text === text) return;
+  warnings.dataset.text = text;
+  warnings.replaceChildren();
+  for (const warning of job.warnings) {
+    const item = document.createElement('li');
+    item.textContent = warning;
+    warnings.append(item);
   }
 }
 
 function renderList(): void {
   if (!list) return;
+  const visible = streams.filter((stream) => activeTabId < 0 || stream.tabId === activeTabId);
+  const key = [
+    activeTabId,
+    job.streamId ?? '',
+    isActivePhase(job.phase) ? 'busy' : 'idle',
+    job.phase === 'recording' ? 'rec' : '',
+    visible.map((stream) => [stream.id, stream.label, stream.pageTitle, stream.blockedReason, stream.emeDetected].join(':')).join(','),
+  ].join('|');
+  if (key === renderedList) return;
+  renderedList = key;
   list.replaceChildren();
   const empty = document.querySelector('.empty');
   empty?.remove();
-  const visible = streams.filter((stream) => activeTabId < 0 || stream.tabId === activeTabId);
   if (visible.length === 0) {
     const note = document.createElement('p');
     note.className = 'empty';

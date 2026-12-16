@@ -101,6 +101,8 @@ export interface CapturedStream {
 export interface JobProgress {
   done: number;
   total: number;
+  /** 0 到 1。大文件按已下载字节计算，避免整段下完进度才动一格。 */
+  ratio?: number;
 }
 
 export interface JobState {
