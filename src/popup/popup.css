@@ -169,8 +169,9 @@ button.primary {
 
 .sub {
   margin: 0 0 8px;
-  font-size: 11px;
-  color: #6e675e;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #5c564e;
 }
 
 .actions {

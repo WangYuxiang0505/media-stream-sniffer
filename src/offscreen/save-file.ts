@@ -1,23 +1,19 @@
 import { MediaError, toUserMessage } from '../lib/errors';
 
 /**
- * 把内存里的成片交给 chrome.downloads。
- * 优先弹出保存框；offscreen 没有用户手势时保存框可能失败，这时改存到默认下载目录。
+ * 把成片保存到默认下载目录。文件名由调用方从页面标题提取，不弹出要手填名字的另存为框。
+ * 框里经常只看到 blob 地址；合成结束时也已经没有用户手势，对话框会直接失败。
  */
 export async function saveBlob(blob: Blob, filename: string): Promise<void> {
   const url = URL.createObjectURL(blob);
+  const name = filename.split('/').pop() || filename;
   try {
     try {
-      await startDownload(url, filename, true);
+      await startDownload(url, name, false);
     } catch (error) {
       const message = toUserMessage(error);
       if (/cancel/i.test(message)) throw new MediaError('CANCELLED', '已取消保存');
-      try {
-        await startDownload(url, filename, false);
-      } catch (second) {
-        // 后台下载接口读不到这块 blob 时，改由当前文档触发保存。
-        if (!clickDownload(url, filename)) throw second;
-      }
+      if (!clickDownload(url, name)) throw error;
     }
   } finally {
     // 下载开始后浏览器还要读这块 blob，不能马上释放。

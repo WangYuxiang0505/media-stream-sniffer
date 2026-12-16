@@ -1,4 +1,4 @@
-import { fileStamp } from '../lib/urls';
+import { mediaFilename } from '../lib/urls';
 import { MediaError, toUserMessage } from '../lib/errors';
 import type { JobState } from '../lib/model';
 import type { CommandResult, RuntimeMessage } from '../shared/protocol';
@@ -13,6 +13,7 @@ let recorder: MediaRecorder | null = null;
 let recordStream: MediaStream | null = null;
 let recordChunks: Blob[] = [];
 let recordJobId = '';
+let recordTitle = '';
 let lastPublishAt = 0;
 let lastPhase = '';
 
@@ -36,7 +37,7 @@ function handle(message: RuntimeMessage): Promise<CommandResult> | undefined {
       cancelWork();
       return Promise.resolve({ ok: true });
     case 'OFFSCREEN_START_RECORD':
-      return startRecording(message.jobId, message.captureStreamId);
+      return startRecording(message.jobId, message.captureStreamId, message.pageTitle);
     case 'OFFSCREEN_STOP_RECORD':
       return finishRecording();
     default:
@@ -76,8 +77,9 @@ function cancelWork(): void {
   }
 }
 
-async function startRecording(jobId: string, captureStreamId: string): Promise<CommandResult> {
+async function startRecording(jobId: string, captureStreamId: string, pageTitle: string): Promise<CommandResult> {
   await discardRecording();
+  recordTitle = pageTitle;
   let media: MediaStream;
   try {
     media = await captureTab(captureStreamId);
@@ -137,7 +139,7 @@ async function finishRecording(): Promise<CommandResult> {
     if (!blob) return { ok: false, error: '当前没有录制' };
     if (blob.size === 0) throw new MediaError('UNSUPPORTED', '没有录到音视频数据');
     publish(jobId, undefined, { phase: 'saving', message: '正在保存录制…', warnings: [] }, true);
-    const filename = `stream-sniffer/record-${fileStamp()}.webm`;
+    const filename = mediaFilename(recordTitle || '录制', '.webm');
     await saveBlob(blob, filename);
     publish(jobId, undefined, { phase: 'done', message: `录制已开始下载 ${filename}`, warnings: [] }, true);
     return { ok: true };

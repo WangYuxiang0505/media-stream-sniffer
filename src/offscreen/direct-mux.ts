@@ -3,7 +3,7 @@ import { FFMPEG_TIMEOUT_MS } from '../lib/model';
 import type { CapturedHeaders, CapturedStream, DirectTrack, TrackRole } from '../lib/model';
 import { MediaError, httpFailure, networkFailure } from '../lib/errors';
 import { fetchableHeaders, withSiteFallback } from '../lib/headers';
-import { fileStamp, hostnameOf, safeFilename } from '../lib/urls';
+import { hostnameOf, mediaFilename } from '../lib/urls';
 import type { CommandResult } from '../shared/protocol';
 import type { MuxReport } from './pipeline';
 import { getFfmpeg } from './ffmpeg-session';
@@ -57,7 +57,7 @@ export async function runDirectMux(
     if (!(raw instanceof Uint8Array)) throw new MediaError('FFMPEG', 'ffmpeg 没有写出二进制成片');
     const bytes = new Uint8Array(raw.byteLength);
     bytes.set(raw);
-    const filename = `stream-sniffer/${safeFilename(stream.pageTitle || stream.label || 'stream')}-${fileStamp()}${output.slice(output.lastIndexOf('.'))}`;
+    const filename = mediaFilename(stream.pageTitle || stream.label || 'stream', output.slice(output.lastIndexOf('.')));
     await saveBlob(new Blob([bytes], { type: output.endsWith('.webm') ? 'video/webm' : 'video/mp4' }), filename);
     report({ phase: 'done', message: `已开始下载 ${filename}`, warnings: [...warnings] });
   } finally {

@@ -2,6 +2,7 @@ import { MAX_STREAMS, emptyJob } from '../lib/model';
 import type { CapturedStream, DirectTrack, JobState } from '../lib/model';
 import { hasReplayableHeaders, headersEqual } from '../lib/headers';
 import { preferTracks } from '../lib/sites';
+import { pageKey } from '../lib/urls';
 import { DASH_TIP } from '../lib/texts';
 
 const STREAMS_KEY = 'capturedStreams';
@@ -38,6 +39,31 @@ export function setJob(job: JobState): Promise<void> {
 export function clearStreams(): Promise<void> {
   return serialized(async () => {
     await writeStreams([]);
+  });
+}
+
+/**
+ * 标签页打开了另一部片子或另一个文档时，丢掉这一页之前捕获的地址。
+ * 同一部片子只是多了进度、来源参数时保留。
+ */
+export function forgetOtherPages(tabId: number, url: string): Promise<void> {
+  return serialized(async () => {
+    if (tabId < 0) return;
+    const nextKey = pageKey(url);
+    const streams = await readStreams();
+    const kept = streams.filter((stream) => stream.tabId !== tabId || (stream.pageUrl && pageKey(stream.pageUrl) === nextKey));
+    if (kept.length === streams.length) return;
+    await writeStreams(kept);
+  });
+}
+
+/** 标签页关掉后，它上面的地址不再显示。 */
+export function forgetTab(tabId: number): Promise<void> {
+  return serialized(async () => {
+    const streams = await readStreams();
+    const kept = streams.filter((stream) => stream.tabId !== tabId);
+    if (kept.length === streams.length) return;
+    await writeStreams(kept);
   });
 }
 

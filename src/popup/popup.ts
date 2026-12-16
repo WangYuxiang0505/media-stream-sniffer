@@ -1,8 +1,8 @@
 import { isActivePhase } from '../lib/model';
 import type { CapturedStream, JobPhase, JobState } from '../lib/model';
 import { emptyJob } from '../lib/model';
-import { headerLabels } from '../lib/headers';
 import { toUserMessage } from '../lib/errors';
+import { cleanTitle } from '../lib/urls';
 import type { CommandResult, ExtensionState } from '../shared/protocol';
 
 const list = document.querySelector<HTMLUListElement>('#list');
@@ -14,6 +14,7 @@ const clearButton = document.querySelector<HTMLButtonElement>('#clear');
 let streams: CapturedStream[] = [];
 let job: JobState = emptyJob();
 let localError = '';
+let activeTabId = -1;
 
 const PHASE_LABEL: Record<JobPhase, string> = {
   idle: '空闲',
@@ -48,6 +49,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 void loadState();
 
 async function loadState(): Promise<void> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id ?? -1;
   const result = await send({ type: 'GET_STATE' });
   if (result?.state) applyState(result.state);
   render();
@@ -78,7 +81,7 @@ async function onRecordClick(): Promise<void> {
     render();
     return;
   }
-  await send({ type: 'START_RECORD', captureStreamId, tabId: tab.id });
+  await send({ type: 'START_RECORD', captureStreamId, tabId: tab.id, pageTitle: tab.title ?? '' });
 }
 
 async function send(message: { type: string; [key: string]: unknown }): Promise<CommandResult | undefined> {
@@ -156,14 +159,15 @@ function renderList(): void {
   list.replaceChildren();
   const empty = document.querySelector('.empty');
   empty?.remove();
-  if (streams.length === 0) {
+  const visible = streams.filter((stream) => activeTabId < 0 || stream.tabId === activeTabId);
+  if (visible.length === 0) {
     const note = document.createElement('p');
     note.className = 'empty';
-    note.textContent = '还没有捕获到媒体。播放后看工具栏数字。支持 m3u8/mpd，以及 B站、YouTube、爱奇艺、腾讯视频、Netflix。';
+    note.textContent = '当前页面还没有捕获到媒体。播放后看工具栏数字。';
     list.after(note);
     return;
   }
-  for (const stream of streams) {
+  for (const stream of visible) {
     list.append(renderCard(stream));
   }
 }
@@ -179,24 +183,12 @@ function renderCard(stream: CapturedStream): HTMLLIElement {
   badge.textContent = badgeLabel(stream);
   const title = document.createElement('span');
   title.className = 'title';
-  title.textContent = stream.pageTitle || stream.label || hostOf(stream.pageUrl) || '未命名页面';
+  title.textContent = cleanTitle(stream.pageTitle) || stream.label || hostOf(stream.pageUrl) || '未命名页面';
   meta.append(badge, title);
-
-  const url = document.createElement('p');
-  url.className = 'url';
-  url.textContent = describeStream(stream);
 
   const sub = document.createElement('p');
   sub.className = 'sub';
-  const labels = headerLabels(stream.headers);
-  const headerText = stream.headersIncomplete ? '未捕获请求头' : labels.length > 0 ? labels.join(' / ') : '无额外请求头';
-  const size = stream.videoInfo && stream.videoInfo.videoWidth > 0
-    ? `${stream.videoInfo.videoWidth}×${stream.videoInfo.videoHeight}`
-    : '';
-  sub.textContent = [stream.label, new Date(stream.capturedAt).toLocaleString('zh-CN', { hour12: false }), size, headerText]
-    .filter(Boolean)
-    .join(' · ');
-  if (stream.emeDetected) sub.textContent += ' · 页面有 EME';
+  sub.textContent = streamSummary(stream);
 
   const actions = document.createElement('div');
   actions.className = 'actions';
@@ -216,7 +208,7 @@ function renderCard(stream: CapturedStream): HTMLLIElement {
     void send({ type: 'REMOVE_STREAM', streamId: stream.id });
   });
   actions.append(mux, remove);
-  card.append(meta, url, sub, actions);
+  card.append(meta, sub, actions);
   return card;
 }
 
@@ -231,17 +223,37 @@ function badgeLabel(stream: CapturedStream): string {
   return 'DASH';
 }
 
-function describeStream(stream: CapturedStream): string {
+function streamSummary(stream: CapturedStream): string {
   if (stream.blockedReason && !(stream.tracks && stream.tracks.length > 0)) return stream.blockedReason;
-  if (stream.tracks && stream.tracks.length > 0) {
-    return stream.tracks
-      .map((track) => {
-        const role = track.role === 'audio' ? '音频' : track.role === 'video' ? '视频' : track.role === 'muxed' ? '整段' : '媒体';
-        return `${role} ${track.url}`;
-      })
-      .join('\n');
-  }
-  return stream.url;
+  const quality = qualityText(stream.label);
+  const size = stream.videoInfo && stream.videoInfo.videoWidth > 0
+    ? `${stream.videoInfo.videoWidth}×${stream.videoInfo.videoHeight}`
+    : '';
+  const roles = roleText(stream);
+  const parts = [quality, size, roles].filter(Boolean);
+  if (stream.emeDetected) parts.push('页面有 EME');
+  if (parts.length > 0) return parts.join(' · ');
+  if (stream.kind === 'hls') return '播放列表';
+  if (stream.kind === 'dash') return '清单';
+  return '媒体文件';
+}
+
+function qualityText(label: string | undefined): string {
+  if (!label) return '';
+  const parts = label.split('·').map((part) => part.trim()).filter(Boolean);
+  if (parts.length >= 2) return parts.slice(1).join(' · ');
+  return '';
+}
+
+function roleText(stream: CapturedStream): string {
+  const tracks = stream.tracks ?? [];
+  if (tracks.length === 0) return '';
+  const names: string[] = [];
+  if (tracks.some((track) => track.role === 'muxed')) names.push('整段');
+  if (tracks.some((track) => track.role === 'video')) names.push('视频');
+  if (tracks.some((track) => track.role === 'audio')) names.push('音频');
+  if (names.length === 0) names.push('媒体');
+  return names.join(' + ');
 }
 
 function hostOf(pageUrl: string): string {

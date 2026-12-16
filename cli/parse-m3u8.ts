@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { blockReason, describeVariant, parseM3u8, planSegments, selectFromMaster } from '../src/lib/hls';
+import { mediaFilename, pageKey } from '../src/lib/urls';
 import { readBilibiliPlayinfo } from '../src/lib/page-media';
 import { classifySiteRequest } from '../src/lib/sites';
 import type { ParsedPlaylist } from '../src/lib/hls';
@@ -230,6 +231,9 @@ async function runChecks(): Promise<void> {
   assert(playinfo?.tracks.some((track) => track.role === 'audio') === true, '应同时保留一条音频');
   assert(playinfo?.label.includes('1080P') === true, '清晰度文案应来自视频 id');
   assert(playinfo?.tracks.find((track) => track.role === 'audio')?.backups?.[0]?.includes('backup.bilivideo.com') === true, '应保留备用 CDN');
+  assert(pageKey('https://www.bilibili.com/video/BV1xx?p=1') === pageKey('https://www.bilibili.com/video/BV1xx?t=10'), '同一视频的查询参数变化仍算同一页');
+  assert(pageKey('https://www.bilibili.com/video/BV1xx') !== pageKey('https://www.bilibili.com/video/BV2yy'), '换一部视频应算新页面');
+  assert(mediaFilename('示例_哔哩哔哩_bilibili', '.mp4') === '示例.mp4', '下载文件名应使用标题，去掉站点后缀');
 }
 
 async function readParsed(file: string): Promise<ParsedPlaylist> {

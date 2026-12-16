@@ -8,7 +8,7 @@ import { kindFromUrl, stableId } from '../lib/urls';
 import type { CommandResult, ExtensionState, RuntimeMessage } from '../shared/protocol';
 import { registerCapture } from './capture';
 import { clearDownloadRule, setDownloadRule } from './download-rule';
-import { applyPageObservation, clearStreams, getJob, getStreams, refreshBadge, removeStream, setJob, upsertSiteStream, upsertStream } from './store';
+import { applyPageObservation, clearStreams, forgetOtherPages, forgetTab, getJob, getStreams, refreshBadge, removeStream, setJob, upsertSiteStream, upsertStream } from './store';
 
 // 监听必须在 worker 启动时同步挂上，否则浏览器不会为了 webRequest 唤醒它。
 registerCapture();
@@ -17,6 +17,13 @@ void clearDownloadRule().catch((error) => {
 });
 void refreshBadge().catch((error) => {
   console.error('[stream-sniffer] 刷新工具栏数字失败', error);
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!changeInfo.url) return;
+  void forgetOtherPages(tabId, changeInfo.url);
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void forgetTab(tabId);
 });
 
 let openingOffscreen: Promise<void> | null = null;
@@ -55,7 +62,7 @@ function handleMessage(
     case 'CANCEL_JOB':
       return cancelJob();
     case 'START_RECORD':
-      return startRecord(message.captureStreamId);
+      return startRecord(message.captureStreamId, message.pageTitle);
     case 'STOP_RECORD':
       return stopRecord();
     case 'SAVE_FILE':
@@ -100,6 +107,9 @@ async function rememberPage(
   sender: chrome.runtime.MessageSender,
 ): Promise<CommandResult> {
   const tabId = sender.tab?.id ?? -1;
+  // 子框架的地址不是用户正在看的页面。换页时要按标签页地址清掉旧记录，所以页面身份用顶层地址。
+  const pageUrl = sender.frameId ? sender.tab?.url || message.pageUrl : message.pageUrl;
+  const pageTitle = sender.frameId ? sender.tab?.title || message.pageTitle : message.pageTitle;
   const eme = message.videos.some((video) => video.eme);
   const matched = message.videos.find((video) => kindFromUrl(video.currentSrc));
   const largest = [...message.videos].sort(
@@ -107,8 +117,8 @@ async function rememberPage(
   )[0];
   await applyPageObservation({
     tabId,
-    pageUrl: message.pageUrl,
-    pageTitle: message.pageTitle,
+    pageUrl,
+    pageTitle,
     eme,
     video: matched ?? largest,
     matchedUrl: matched?.currentSrc,
@@ -122,8 +132,8 @@ async function rememberPage(
         id: stableId(url),
         kind,
         url,
-        pageUrl: message.pageUrl,
-        pageTitle: message.pageTitle,
+        pageUrl,
+        pageTitle,
         tabId,
         headers: emptyHeaders(),
         headersIncomplete: true,
@@ -140,8 +150,8 @@ async function rememberPage(
       site: hit.site,
       label: hit.label,
       url: hit.tracks[0]?.url ?? url,
-      pageUrl: message.pageUrl,
-      pageTitle: message.pageTitle,
+      pageUrl,
+      pageTitle,
       tabId,
       headers: emptyHeaders(),
       headersIncomplete: true,
@@ -167,8 +177,8 @@ async function rememberSiteMedia(
     site: message.site,
     label: message.label,
     url: message.tracks[0].url,
-    pageUrl: sender.tab?.url ?? '',
-    pageTitle: sender.tab?.title ?? message.label,
+    pageUrl: message.pageUrl || sender.tab?.url || '',
+    pageTitle: message.pageTitle || sender.tab?.title || message.label,
     tabId,
     headers: emptyHeaders(),
     headersIncomplete: true,
@@ -223,7 +233,7 @@ async function startMux(streamId: string): Promise<CommandResult> {
   }
 }
 
-async function startRecord(captureStreamId: string): Promise<CommandResult> {
+async function startRecord(captureStreamId: string, pageTitle: string): Promise<CommandResult> {
   const current = await getJob();
   if (isActivePhase(current.phase)) return { ok: false, error: '已有任务在进行，请先取消或等待结束' };
   const jobId = newJobId();
@@ -240,6 +250,7 @@ async function startRecord(captureStreamId: string): Promise<CommandResult> {
       type: 'OFFSCREEN_START_RECORD',
       jobId,
       captureStreamId,
+      pageTitle,
     })) as CommandResult | undefined;
     if (!ack?.ok) throw new Error(ack?.error || '录制没有启动');
     return { ok: true };

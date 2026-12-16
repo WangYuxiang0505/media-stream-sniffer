@@ -86,6 +86,8 @@ document.addEventListener('stream-sniffer-site', (event) => {
     label: typeof detail.label === 'string' ? detail.label : detail.site,
     tracks: detail.tracks,
     emeDetected: pageUsesEme(),
+    pageUrl: location.href,
+    pageTitle: document.title,
   }).catch(() => undefined);
 });
 

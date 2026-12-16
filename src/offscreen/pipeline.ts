@@ -10,7 +10,7 @@ import { MediaError, httpFailure, networkFailure } from '../lib/errors';
 import { fetchableHeaders, withSiteFallback } from '../lib/headers';
 import { blockReason, parseM3u8, planSegments, selectFromMaster } from '../lib/hls';
 import type { ParsedPlaylist, PlannedPiece, PlaylistSecurity } from '../lib/hls';
-import { fileStamp, hostnameOf, safeFilename } from '../lib/urls';
+import { hostnameOf, mediaFilename } from '../lib/urls';
 import type { CommandResult } from '../shared/protocol';
 import { getFfmpeg } from './ffmpeg-session';
 import { saveBlob } from './save-file';
@@ -80,7 +80,7 @@ export async function runMux(stream: CapturedStream, signal: AbortSignal, report
     const bytes = new Uint8Array(raw.byteLength);
     bytes.set(raw);
     const extension = finalName.endsWith('.m4a') ? '.m4a' : '.mp4';
-    const filename = `stream-sniffer/${safeFilename(stream.pageTitle || 'stream')}-${fileStamp()}${extension}`;
+    const filename = mediaFilename(stream.pageTitle || stream.label || 'stream', extension);
     await saveBlob(new Blob([bytes], { type: extension === '.m4a' ? 'audio/mp4' : 'video/mp4' }), filename);
     report({
       phase: 'done',
